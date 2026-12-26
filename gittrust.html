@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>GitTrust — Trust Network for GitHub</title>
+<style>
+:root{--bg:#07101c;--panel:#0f1a2b;--line:#22324a;--ink:#e8eef8;--mute:#93a4bd;--cy:#5fd0ec;--ok:#62d69a;--warn:#f2c14e;--bad:#f07a78;--new:#76a7ff;color-scheme:dark}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(900px 500px at 90% 0,#102a33,transparent),var(--bg);color:var(--ink);font:15px/1.6 system-ui,sans-serif;min-height:100vh}
+a{color:var(--cy);text-decoration:none}nav{display:flex;gap:4px;padding:12px 4vw;border-bottom:1px solid var(--line);overflow-x:auto;white-space:nowrap;align-items:center}
+nav b{font:700 20px ui-monospace,monospace;margin-right:20px}nav b span{color:var(--cy)}nav a{color:var(--mute);padding:8px 12px;border-radius:8px}nav a.on{background:#16283c;color:var(--ink)}
+main{max-width:1150px;margin:auto;padding:28px 4vw 60px}h1{font-size:clamp(26px,4vw,38px);letter-spacing:-.02em;margin:0 0 16px;line-height:1.15}h2{font-size:18px;margin:28px 0 8px}p{color:var(--mute);max-width:70ch}
+.grid{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(170px,1fr))}.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px;min-width:0}
+.num{font:700 34px ui-monospace,monospace;display:block}input,textarea,button{font:inherit;color:var(--ink);background:#08121f;border:1px solid var(--line);border-radius:10px;padding:11px 14px}
+input,textarea{width:100%}button{cursor:pointer}button.go{background:linear-gradient(100deg,var(--cy),var(--ok));color:#04121a;border:0;font-weight:650}:focus-visible{outline:2px solid var(--cy);outline-offset:2px}
+.row{display:flex;gap:10px;flex-wrap:wrap;margin:10px 0}.row input{flex:1;min-width:220px}.tag{display:inline-block;border:1px solid currentColor;border-radius:99px;padding:1px 10px;font-weight:600;font-size:13px}
+.SAFE{color:var(--ok)}.SUSPICIOUS{color:var(--warn)}.FLAGGED{color:var(--bad)}.NEW,.NEUTRAL{color:var(--new)}
+.bar{height:7px;background:var(--line);border-radius:9px;overflow:hidden}.bar i{display:block;height:100%;background:linear-gradient(90deg,var(--cy),var(--ok))}
+.scroll{overflow-x:auto}table{width:100%;border-collapse:collapse;font-size:14px}td,th{text-align:left;padding:8px;border-bottom:1px solid var(--line)}
+canvas{width:100%;height:440px;touch-action:none;cursor:grab;background:#050c16;border:1px solid var(--line);border-radius:14px}
+</style></head><body>
+<nav id="nav"></nav><main id="app" aria-live="polite"></main>
+<script>
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>`&#${c.charCodeAt(0)};`);
+const pages={dashboard:'Dashboard',check:'Check',network:'Network',campaigns:'Campaigns',fair:'Fair Evaluation',pr:'PR Analysis',projects:'Projects'};
+let REAL=false,token='';
+let P={kernelkit:['systems',18400,74,1],pixelforge:['graphics',9200,70,1],openmetrics:['observability',7100,70,0],tinyhttp:['web',5300,64,3],docuflow:['docs',3900,78,0],authlite:['security',2600,68,1]};
+// Demo people: [status, projects, reason]
+let U={'mira-chen':['SAFE',['kernelkit','openmetrics','docuflow'],'Vouched by independent projects, with merged work'],
+'jules-okafor':['SUSPICIOUS',['pixelforge','tinyhttp'],'Good history, but unusual recent activity needs review'],
+'arjun-new':['NEW',['docuflow'],'New account with no negative evidence'],
+'first-pr-ines':['NEW',['kernelkit'],'First pull request, no negative evidence'],
+'coder-pia':['NEW',['openmetrics'],'Little history, no negative evidence'],
+'newbie-sam':['NEW',['tinyhttp'],'Little history, no negative evidence'],
+'null-byte-77':['FLAGGED',['kernelkit','pixelforge','openmetrics','tinyhttp'],'Repeated coordinated behaviour and denouncements'],
+'pr-farmer-01':['SUSPICIOUS',['pixelforge','openmetrics','tinyhttp'],'Part of a coordinated PR wave'],
+'pr-farmer-02':['SUSPICIOUS',['openmetrics','tinyhttp','docuflow'],'Part of a coordinated PR wave'],
+'pr-farmer-03':['SUSPICIOUS',['tinyhttp','docuflow'],'Part of a coordinated PR wave']};
+const T=['chore: bump colour-utils to 1.4.2','update dependency colour-utils 1.4.2','deps: colour-utils 1.4.2 update'];
+let PRS='n k 0 50,n p 1 50.2,n o 2 50.3,n t 0 50.5,n k 1 50.6,1 p 0 50.7,1 o 1 50.9,1 t 2 51,2 o 1 51.3,2 t 2 51.5,2 d 0 51.6,3 t 2 51.9,3 d 0 52.1'.split(',').map(r=>{const[a,p,t,h]=r.split(' ');return{a:a=='n'?'null-byte-77':'pr-farmer-0'+a,p:{k:'kernelkit',p:'pixelforge',o:'openmetrics',t:'tinyhttp',d:'docuflow'}[p],t:T[t],h:+h}});
+const norm=t=>t.toLowerCase().replace(/\b(chore|bump|update|deps?|dependency|to)\b|[^a-z0-9. ]/g,' ').split(/\s+/).filter(Boolean).sort().join(' ');
+// Live scoring. Caps at SUSPICIOUS: public GitHub data alone cannot justify FLAGGED.
+function score(prs,now=Date.now()){
+ const n=prs.length,merged=prs.filter(x=>x.merged),rejected=prs.filter(x=>x.closed&&!x.merged),repos=new Set(merged.map(x=>x.repo));
+ const data=n>=5?'Enough':n?'Limited':'Not enough';
+ const groups={};prs.forEach(x=>{const k=norm(x.title);if(k.split(' ').length>1)(groups[k]??=[]).push(x)});
+ const burst=Object.values(groups).some(g=>{g.sort((a,b)=>a.at-b.at);return g.some((s,i)=>{const w=g.slice(i).filter(x=>x.at-s.at<=2592e5);return w.length>=5&&new Set(w.map(x=>x.repo)).size>=3})});
+ const decided=merged.length+rejected.length,neg=[],pos=[],neu=[];
+ if(burst)neg.push('5 or more near-identical PR titles across 3+ repos within 72 hours');
+ if(decided>=5&&rejected.length/decided>=.6)neg.push(`${rejected.length} of ${decided} decided PRs were closed without merging`);
+ if(merged.length)pos.push(`${merged.length} merged PRs across ${repos.size} repositories owned by others`);
+ neu.push(`${n} public PRs to others' repositories examined (newest 100 at most)`,'GitHub has no vouch or denouncement data');
+ let status='NEUTRAL';
+ if(!n)status='NEW';else if(data=='Enough'&&neg.length)status='SUSPICIOUS';else if(data=='Enough'&&merged.length>=3&&repos.size>=2)status='SAFE';
+ return{status,data,pos,neg,neu,confidence:data=='Enough'?(n>=20?'Medium':'Low to medium'):'Low'}}
+async function gh(path){const r=await fetch('https://api.github.com'+path,{headers:{Accept:'application/vnd.github+json',...(token&&{Authorization:'Bearer '+token})}});
+ if(r.ok)return r.json();
+ throw Error(r.status==404?'No GitHub user with that name. Check the spelling.':r.status==403||r.status==429?'GitHub’s request limit is reached. Wait a minute (or up to an hour) and try again.':r.status==422?'GitHub would not search this account’s public activity.':'GitHub request failed ('+r.status+'). Try again.')}
+async function live(u){const user=await gh('/users/'+u);if(user.type!='User')throw Error('That is not a personal account.');
+ const s=await gh(`/search/issues?per_page=100&sort=created&order=desc&q=${encodeURIComponent(`type:pr author:${u} -user:${u}`)}`);
+ const prs=s.items.map(i=>({title:i.title,repo:i.repository_url.split('/repos/')[1],closed:i.state=='closed',merged:!!i.pull_request?.merged_at,at:Date.parse(i.created_at),url:i.html_url}));
+ return{user,prs,...score(prs)}}
+const list=(h,a)=>`<div class="card"><h2 style="margin-top:0">${h}</h2>${a.length?'<ul>'+a.map(x=>`<li>${esc(x)}</li>`).join('')+'</ul>':'<p>None found.</p>'}</div>`;
+const tag=s=>`<span class="tag ${s}">${s=='NEW'?'NEW / NEUTRAL':s}</span>`;
+const person=n=>`<a href="#check/${n}">${n}</a>`;
+let run=0;
+async function check(name){const out=$('#out'),id=++run;
+ const u=name.trim().replace(/^https?:\/\/(www\.)?github\.com\//i,'').replace(/^@|\/.*$/g,'');
+ if(!/^[a-z\d](?:[a-z\d-]{0,38})$/i.test(u))return out.innerHTML='<p>Enter a GitHub username or profile URL.</p>';
+ const d=!REAL&&Object.hasOwn(U,u.toLowerCase())&&U[u.toLowerCase()];if(d){
+  const prs=PRS.filter(x=>x.a==u.toLowerCase());
+  return out.innerHTML=`<div class="card"><h2>${esc(u)} ${tag(d[0])}</h2><p>${d[2]}. Demo data.</p><p>Projects: ${d[1].join(', ')}</p>${prs.length?'<ul>'+prs.map(x=>`<li>${x.p}: ${x.t} (${x.h} h ago)</li>`).join('')+'</ul>':''}</div>`}
+ out.innerHTML='<p>Reading public GitHub activity…</p>';
+ try{const r=await live(u);if(id!=run)return;
+  out.innerHTML=`<div class="card"><h2 style="margin-top:0">Is there enough data? ${r.data}</h2><p>${r.prs.length} PRs found. 5 or more counts as enough.</p>${tag(r.status)} <span>Confidence: ${r.confidence}</span><p>${esc(r.user.login)}, account created ${r.user.created_at.slice(0,10)}, ${r.user.public_repos} public repos, ${r.user.followers} followers. This is an automated signal, not proof of intent.</p></div>
+  <div class="grid" style="margin-top:14px">${list('Positive evidence',r.pos)}${list('Negative evidence',r.neg)}${list('Neutral evidence',r.neu)}</div>
+  <h2>Recent pull requests</h2><div class="scroll"><table>${r.prs.slice(0,15).map(x=>`<tr><td><a href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.title)}</a></td><td>${esc(x.repo)}</td><td>${x.merged?'Merged':x.closed?'Closed':'Open'}</td></tr>`).join('')}</table></div>`}
+ catch(e){if(id==run)out.innerHTML=`<p class="FLAGGED">${esc(e instanceof TypeError?'Could not reach GitHub. Open the downloaded file in Chrome, not the preview here, and check your internet or ad blocker.':e.message)}</p>`}}
+function waves(){const g={},out=[];PRS.forEach(x=>{const k=norm(x.t);if(k.split(' ').length>1)(g[k]??=[]).push(x)});
+ for(const a of Object.values(g)){a.sort((x,y)=>y.h-x.h);for(let i=0;i<a.length;){const w=a.filter((x,j)=>j>=i&&a[i].h-x.h<=72);
+  if(new Set(w.map(x=>x.a)).size>=3&&new Set(w.map(x=>x.p)).size>=2){out.push(w);i+=w.length}else i++}}return out}
+let K={};
+const toPR=(x,repo)=>({id:x.html_url,a:x.user.login,p:repo,t:x.title,h:Math.round((Date.now()-Date.parse(x.created_at))/36e5),merged:!!(x.merged_at||x.pull_request?.merged_at),closed:x.state=='closed'});
+function project(name,lang,stars){const l=PRS.filter(x=>x.p==name),done=l.filter(x=>x.closed).length,old=P[name]||[];
+ P[name]=[lang??old[0]??'Repository',stars??old[1]??null,done?Math.round(100*l.filter(x=>x.merged).length/done):null,null]}
+function rebuild(){const by=new Map(Object.keys(K).map(a=>[a,[]]));PRS.forEach(x=>by.set(x.a,[...(by.get(x.a)||[]),x]));
+ U=Object.fromEntries([...by].sort((a,b)=>!!K[b[0]]-!!K[a[0]]||b[1].length-a[1].length).map(([a,l])=>{
+  const others=l.filter(x=>x.p.split('/')[0].toLowerCase()!=a.toLowerCase());
+  const r=score(others.map(x=>({title:x.t,repo:x.p,merged:x.merged,closed:x.closed,at:-x.h*36e5})));
+  const st=r.status=='NEUTRAL'&&others.length<5&&!others.some(x=>x.merged)?'NEW':r.status;
+  return[a,[st,[...new Set([...l.map(x=>x.p),...(K[a]||[])])],(others.length>=5?'Enough data. ':others.length?'Limited data. ':'Not enough data. ')+(r.neg[0]||r.pos[0]||'No merged PRs in others’ repositories yet')]]}))}
+async function addRepo(text){const id=text.trim().replace(/^https?:\/\/(www\.)?github\.com\//i,'').replace(/^@|\.git$|\/$/g,'');
+ if(!/^[\w.-]+(\/[\w.-]+)?$/.test(id))throw Error('Enter a GitHub username, profile URL or owner/repository.');
+ let info,found,repos;
+ if(id.includes('/')){info=await gh('/repos/'+id);found=(await gh(`/repos/${id}/pulls?state=all&sort=created&direction=desc&per_page=100`)).filter(x=>x.user?.type=='User').map(x=>toPR(x,info.full_name))}
+ else{info=await gh('/users/'+id);if(info.type!='User')throw Error('Enter a personal profile, or owner/repository for an organisation.');
+  repos=await gh(`/users/${id}/repos?sort=pushed&per_page=30`);
+  found=(await gh(`/search/issues?per_page=100&sort=created&order=desc&q=${encodeURIComponent('type:pr author:'+id)}`)).items.map(x=>toPR(x,x.repository_url.split('/repos/')[1]))}
+ if(!REAL){REAL=true;P={};U={};PRS=[];K={}}
+ const ids=new Set(found.map(x=>x.id));PRS=PRS.filter(x=>!ids.has(x.id)).concat(found);
+ if(repos){K[info.login]=repos.filter(r=>!r.fork).map(r=>r.full_name);repos.filter(r=>!r.fork).forEach(r=>project(r.full_name,r.language||'Other',r.stargazers_count));[...new Set(found.map(x=>x.p))].forEach(n=>project(n))}
+ else project(info.full_name,info.language||'Other',info.stargazers_count);
+ rebuild();try{localStorage.gittrust=JSON.stringify({P,U,PRS,K})}catch{}}
+const adder=()=>`<form class="card" id="add"><b>${REAL?'Real data from GitHub':'You are viewing demo data. Add a GitHub profile or repository to switch to real data.'}</b><div class="row"><input id="repo" placeholder="GitHub username, profile URL or owner/repository" aria-label="GitHub profile or repository" required><button class="go">Add</button>${REAL?'<button type="button" id="reset">Back to demo</button>':''}</div><input id="tok" type="password" value="${esc(token)}" placeholder="GitHub token (optional, raises the request limit)" aria-label="GitHub token"><p id="msg">A profile loads up to 30 recent repositories and its newest 100 pull requests.</p></form>`;
+function graph(){const c=$('canvas'),g=c.getContext('2d'),col={SAFE:'#62d69a',NEW:'#76a7ff',SUSPICIOUS:'#f2c14e',FLAGGED:'#f07a78',NEUTRAL:'#a9b8d0'};
+ const names=[...Object.keys(P),...Object.keys(U).slice(0,60)],N=names.map((n,i)=>{const y=1-2*(i+.5)/names.length,r=Math.sqrt(1-y*y),a=i*2.4;return{n,x:r*Math.cos(a),y,z:r*Math.sin(a),c:U[n]?col[U[n][0]]:'#5fd0ec'}});
+ let ry=0,rx=.3,z=1,last,moved,q='',pick;
+ const draw=()=>{const w=c.width=c.clientWidth,h=c.height=c.clientHeight,s=Math.min(w,h)*.4*z;
+  N.forEach(p=>{const x=p.x*Math.cos(ry)+p.z*Math.sin(ry),d=p.z*Math.cos(ry)-p.x*Math.sin(ry);p.X=w/2+x*s;p.Y=h/2+(p.y*Math.cos(rx)-d*Math.sin(rx))*s});
+  Object.entries(U).slice(0,60).forEach(([u,d])=>d[1].forEach(pr=>{const a=N.find(p=>p.n==u),b=N.find(p=>p.n==pr);g.strokeStyle=a.c+(pick&&pick!=u&&pick!=pr?'22':'88');g.beginPath();g.moveTo(a.X,a.Y);g.lineTo(b.X,b.Y);g.stroke()}));
+  N.forEach(p=>{const hit=q&&p.n.includes(q);g.globalAlpha=q&&!hit?.2:1;g.fillStyle=p.c;g.beginPath();g.arc(p.X,p.Y,(P[p.n]?9:6)+(hit?3:0),0,7);g.fill();if(P[p.n]||hit||p.n==pick){g.fillStyle='#e8eef8';g.font='12px monospace';g.fillText(p.n,p.X+12,p.Y+4)}});g.globalAlpha=1};
+ c.onpointerdown=e=>{last=[e.clientX,e.clientY];moved=0;c.setPointerCapture(e.pointerId)};
+ c.onpointermove=e=>{if(!last)return;const dx=e.clientX-last[0],dy=e.clientY-last[1];moved+=Math.abs(dx)+Math.abs(dy);ry+=dx/150;rx+=dy/150;last=[e.clientX,e.clientY];draw()};
+ c.onpointerup=e=>{last=null;if(moved>6)return;const p=N.find(p=>Math.hypot(p.X-e.offsetX,p.Y-e.offsetY)<14);pick=p?.n;$('#info').innerHTML=!p?'Click a node for details.':U[p.n]?`${person(p.n)} ${tag(U[p.n][0])}<br>${U[p.n][2]}`:`<b>${esc(p.n)}</b>: ${esc(P[p.n][0])}, reputation ${P[p.n][2]}`;draw()};
+ c.onpointercancel=()=>last=null;
+ c.onwheel=e=>{e.preventDefault();z=Math.min(2.5,Math.max(.5,z-e.deltaY/800));draw()};
+ $('#find').oninput=e=>{q=e.target.value.toLowerCase();draw()};
+ $('#plus').onclick=()=>{z=Math.min(2.5,z*1.2);draw()};$('#minus').onclick=()=>{z=Math.max(.5,z/1.2);draw()};
+ onresize=()=>c.isConnected&&draw();draw()}
+const net='<div class="row"><input id="find" placeholder="Search a project or person"><button id="plus" aria-label="Zoom in">+</button><button id="minus" aria-label="Zoom out">−</button></div><canvas aria-label="Trust network. Drag to rotate."></canvas><p id="info">Click a node for details.</p>';
+const count=s=>Object.values(U).filter(u=>u[0]==s).length;
+const views={
+dashboard:()=>`<h1>Trust the contributor, not just the contribution.</h1>${adder()}<p></p><div class="grid">${[[Object.keys(P).length,'Projects'],[Object.keys(U).length,'Contributors'],[count('SAFE'),'Safe','SAFE'],[count('SUSPICIOUS'),'Suspicious','SUSPICIOUS'],[count('FLAGGED'),'Flagged','FLAGGED'],[count('NEW'),'Newcomers','NEW'],[waves().length,'Campaigns','FLAGGED'],[count('NEUTRAL'),'Neutral','NEUTRAL']].map(([n,l,k=''])=>`<div class="card"><span class="num ${k}">${n}</span>${l}</div>`).join('')}</div><h2>Trust network</h2>${net}`,
+check:()=>`<h1>Check a contributor</h1><p>Type any real GitHub username. </p><form class="row" id="f"><input id="who" aria-label="GitHub username" placeholder="octocat or https://github.com/octocat"><button class="go">Check</button></form><p>${REAL?'Contributors in your repositories':'Demo names'}: ${Object.keys(U).slice(0,5).map(person).join(', ')}</p><div id="out"></div>`,
+network:()=>'<h1>Trust network</h1><p>Drag to rotate, scroll to zoom. Shows up to 60 contributors.</p>'+net,
+campaigns:()=>{const w=waves();return `<h1>Coordinated campaigns</h1><p>3 or more accounts, 2 or more projects, matching PR titles within 72 hours. A match needs review and is not proof of abuse. ${REAL?'Real data.':'Demo data.'}</p>`+(w.length?w.map(g=>`<div class="card"><h2 style="margin-top:0">${esc(g[0].t)}</h2><p>${g.length} PRs, ${new Set(g.map(x=>x.a)).size} accounts</p><div class="scroll"><table><tr><th>Account<th>Project<th>Title<th>Hours ago</tr>${g.map(x=>`<tr><td>${person(x.a)}<td>${esc(x.p)}<td>${esc(x.t)}<td>${x.h}</tr>`).join('')}</table></div></div>`).join(''):'<div class="card">No campaigns found. Add at least 2 repositories to compare.</div>')},
+fair:()=>`<h1>No history is not negative history.</h1><p>New contributor, neutral, no negative evidence, normal review.</p><div class="grid">${list('Never counted against you',['A new account','No vouches yet','Few or no merged PRs'])}${list('Builds trust',['Project vouches','Merged contributions','Positive review history'])}${list('Needed to be flagged',['Several independent negative signals','Credible denouncements across projects','Coordinated campaign membership'])}</div><h2>Newcomers</h2><p>${Object.keys(U).filter(n=>U[n][0]=='NEW').map(person).join(', ')}</p>`,
+pr:()=>`<h1>PR analysis</h1><p>Simple rule checks on what you paste. No AI model is connected.</p><form id="f" class="card"><label>Title<input id="t" required></label><label>Description<textarea id="d" rows="3"></textarea></label><label>Diff (optional)<textarea id="x" rows="6"></textarea></label><p><button class="go">Analyze</button></p></form><div id="out"></div>`,
+projects:()=>`<h1>Projects</h1>${adder()}<p></p><div class="grid">${Object.entries(P).map(([n,[k,s,r,d]])=>`<div class="card"><h2 style="margin-top:0">${n}</h2><p>${esc(k)}, ★ ${s?.toLocaleString()??'–'}</p><div class="bar"><i style="width:${r}%"></i></div><p>${REAL?(r==null?'No closed PRs loaded':`Merge rate ${r}%`):`Reputation ${r}, denouncements ${d}`}</p><p>${Object.keys(U).filter(u=>U[u][1].includes(n)).map(person).join('<br>')}</p></div>`).join('')}</div>`};
+function review(t,d,x){const f=[];if(t.trim().length<10)f.push('Title is very short');if(!d.trim())f.push('No description (not a negative signal for newcomers)');
+ if(/^\+.*\b(eval\(|child_process|curl .*\|\s*(ba)?sh|atob\()/m.test(x))f.push('Added lines run dynamic or shell code: review carefully');
+ if(/^\+.*"(pre|post)install"/m.test(x))f.push('Adds an install script');if(/package(-lock)?\.json|requirements\.txt/.test(x))f.push('Changes dependencies: confirm the package and version');return f}
+function route(){run++;const[k,arg]=location.hash.slice(1).split('/'),page=views[k]?k:'dashboard';
+ $('#nav').innerHTML='<b>Git<span>Trust</span></b>'+Object.entries(pages).map(([i,l])=>`<a href="#${i}" class="${i==page?'on':''}">${l}</a>`).join('');
+ $('#app').innerHTML=views[page]();if($('canvas'))graph();
+ if(page=='dashboard'||page=='projects'){$('#add').onsubmit=async e=>{e.preventDefault();const msg=$('#msg'),btn=e.submitter;token=$('#tok').value.trim();msg.textContent='Loading from GitHub…';if(btn)btn.disabled=true;
+   try{await addRepo($('#repo').value);route()}catch(err){msg.textContent=err instanceof TypeError?'Could not reach GitHub. Open the downloaded file in Chrome.':err.message;if(btn)btn.disabled=false}};
+  if(REAL)$('#reset').onclick=()=>{try{delete localStorage.gittrust}catch{}location.reload()}}
+ if(page=='check'){$('#f').onsubmit=e=>{e.preventDefault();check($('#who').value)};if(arg){$('#who').value=arg;check(arg)}}
+ if(page=='pr')$('#f').onsubmit=e=>{e.preventDefault();$('#out').innerHTML=list('Findings',review($('#t').value,$('#d').value,$('#x').value))}}
+try{const d=JSON.parse(localStorage.gittrust);({P,U,PRS,K={}}=d);REAL=true}catch{}
+onhashchange=route;route();
+</script></body></html>
